@@ -13,17 +13,30 @@ class ContainerDetailDialog : public QDialog
 public:
     explicit ContainerDetailDialog(QString containerId, QWidget *parent = nullptr);
 
-// 【修改点1】新增接收数据的槽函数
 public slots:
+    // 接收实时数据
     void updateRealtimeData(QString id, double temp, double pressure, double superheat, int valve, int rssi);
+
+// 【新增】信号区域
+signals:
+    // 发送操作日志信号 (用于主界面记录：谁做了什么操作，结果如何)
+    void logOperation(QString nodeId, QString action, QString result);
+
+private slots:
+    void onBtnSetClicked();   // 修改设定点
+    void onBtnFrostClicked(); // 强制除霜
+    void onBtnStopClicked();  // 紧急停机
 
 private:
     void setupUI(QString id);
     void setupStyle();
 
+    // 辅助函数：发送指令到数据库
+    void sendCommandToDB(int cmdType, double val);
+
     QFrame* createDetailCard(QString title, QLabel* &valLabel, QString unit, QString colorHex);
 
-    // 【修改点2】将需要更新的 Label 变为成员变量
+    // 成员变量
     QLabel *valTemp;
     QLabel *valPress;
     QLabel *valSuperheat;
@@ -34,7 +47,11 @@ private:
     QLineSeries *seriesTemp;
     QLineSeries *seriesSuperheat;
 
-    QString currentId; // 记录当前弹窗的ID，用于过滤信号
+    // Y 轴成员变量 (用于自适应量程)
+    QValueAxis *axisYTemp;
+    QValueAxis *axisYSH;
+
+    QString currentId; // 记录当前弹窗的ID
     int timeCounter;   // 曲线图的时间轴计数
 };
 

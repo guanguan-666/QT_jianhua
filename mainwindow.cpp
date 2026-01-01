@@ -16,57 +16,44 @@
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
-    , isDarkMode(true)
+        // 【调整顺序】让它们和 mainwindow.h 里的声明顺序一致
+        , mainStack(nullptr)
+        , navGroup(nullptr)
+        , btnTheme(nullptr)
+        , gridContainer(nullptr)
+        , lblAvgTemp(nullptr)
+        , chartHistoryMain(nullptr)
+        , chartPie(nullptr)
+        , tableEvents(nullptr)
+        , timer(nullptr)
+        , isDarkMode(true) // isDarkMode 放在最后（因为它在头文件里声明得晚）
 {
-    // 初始化 66 个节点
-    int nodeCount = 66;
-    for(int i=0; i<nodeCount; i++) {
-        NodeData d;
-        d.id = QString("CNTR-2023%1").arg(i+1, 3, 10, QChar('0'));
-        d.temp = -18.0;
-        d.superheat = 5.0;
-        d.pressure = 0.33;
-        d.valve = 45;
-        d.rssi = -80;
-        d.pidRunning = true;
-        m_data.append(d);
-    }
+    // 【重要修改】移除了初始化 66 个节点的 for 循环
+    // 现在程序启动时 m_nodeData 和 m_nodeCards 都是空的
+    // 界面也是空的，等待 updateSimulation 从数据库发现节点后自动添加
 
+    // 初始化 UI
     setupUI();
     updateStyle(); // 应用初始样式
 
-    // === 新增：连接数据库 ===
-        //initDatabase();
+    // 启动定时器
+    timer = new QTimer(this);
+    // 连接刷新函数
+    connect(timer, &QTimer::timeout, this, &MainWindow::updateSimulation);
+    timer->start(1000); // 1秒刷新一次
 
-        timer = new QTimer(this);
-        // 将原来的 updateSimulation 改名为 updateFromDB，或者直接修改原函数逻辑
-        connect(timer, &QTimer::timeout, this, &MainWindow::updateSimulation);
-        timer->start(1000); // 1秒刷新一次
+    // 立即执行一次，避免等待 1 秒
+    QTimer::singleShot(100, this, &MainWindow::updateSimulation);
 }
 
-void MainWindow::initDatabase()
-{
-    if (QSqlDatabase::contains("qt_sql_default_connection")) {
-        m_db = QSqlDatabase::database("qt_sql_default_connection");
-    } else {
-        m_db = QSqlDatabase::addDatabase("QSQLITE");
-
-        // 【关键】这里填你脚本同步到的 Windows 本地路径
-                // 注意路径分隔符用斜杠 /
-                m_db.setDatabaseName("C:/Users/User/Desktop/sync_db/sensor_data.db");
-    }
-
-    if (!m_db.open()) {
-        qDebug() << "Error: Failed to connect database." << m_db.lastError();
-    } else {
-        qDebug() << "Success: Database connected!";
-    }
-}
 
 MainWindow::~MainWindow()
 {
 }
 
+// =========================================================
+// 1. 主界面初始化 (setupUI)
+// =========================================================
 void MainWindow::setupUI()
 {
     this->resize(1400, 900);
@@ -78,7 +65,7 @@ void MainWindow::setupUI()
     mainLayout->setSpacing(0);
     mainLayout->setContentsMargins(0,0,0,0);
 
-    // 1. Sidebar
+    // --- Sidebar (侧边栏) ---
     QWidget *sidebar = new QWidget;
     sidebar->setObjectName("Sidebar");
     sidebar->setFixedWidth(240);
@@ -118,20 +105,27 @@ void MainWindow::setupUI()
 
     mainLayout->addWidget(sidebar);
 
-    // 2. Main Content
+    // --- Main Content (多页面堆栈) ---
     mainStack = new QStackedWidget;
-    mainStack->addWidget(createDashboardPage()); // 0
-    mainStack->addWidget(createHistoryPage());   // 1 (重写了这里)
-    mainStack->addWidget(createTopologyPage());  // 2
 
-    QLabel *placeholder = new QLabel("告警日志模块正在开发中...");
-    placeholder->setAlignment(Qt::AlignCenter);
-    mainStack->addWidget(placeholder);           // 3
+    // 页面 0: 仪表盘 (这里会初始化 gridContainer 和 lblAvgTemp)
+    mainStack->addWidget(createDashboardPage());
+
+    // 页面 1: 历史页 (如果没有这个函数，请暂时用 new QWidget 替代)
+    mainStack->addWidget(createHistoryPage());
+
+    // 页面 2: 拓扑页 (如果没有这个函数，请暂时用 new QWidget 替代)
+    mainStack->addWidget(createTopologyPage());
+
+    // 页面 3: 告警日志页 (【关键修复】这里初始化 tableEvents)
+    mainStack->addWidget(createLogPage());
 
     mainLayout->addWidget(mainStack);
 }
 
-// --- 页面 1: 仪表盘 ---
+// =========================================================
+// 2. 仪表盘页面 (createDashboardPage)
+// =========================================================
 QWidget* MainWindow::createDashboardPage()
 {
     QWidget *page = new QWidget;
@@ -139,51 +133,153 @@ QWidget* MainWindow::createDashboardPage()
     layout->setContentsMargins(30, 30, 30, 30);
     layout->setSpacing(20);
 
+    // --- 顶部状态栏 ---
     QHBoxLayout *topBar = new QHBoxLayout;
     QLabel *title = new QLabel("全船冷藏箱实时监控");
     title->setObjectName("PageTitle");
     topBar->addWidget(title);
     topBar->addStretch();
-    QLabel *badge = new QLabel(QString("🟢 在线: %1/%1").arg(m_data.size()));
+
+    QLabel *badge = new QLabel(QString("🟢 系统运行正常"));
     badge->setObjectName("BadgeLabel");
     topBar->addWidget(badge);
     layout->addLayout(topBar);
 
+    // --- 统计卡片 ---
     QHBoxLayout *statLayout = new QHBoxLayout;
     statLayout->setSpacing(20);
-    lblAvgTemp = new QLabel("-18.0°C");
-    statLayout->addWidget(createTopStatCard("平均箱温", "-18.0°C", "🌡️"));
+
+    // 【修复】手动创建第一个卡片，以确保 lblAvgTemp 被正确赋值和显示
+    // ---------------------------------------------------------
+    QFrame *cardTemp = new QFrame;
+    cardTemp->setObjectName("StatCard");
+    QVBoxLayout *vb = new QVBoxLayout(cardTemp);
+
+    QLabel *icon = new QLabel("🌡️");
+    icon->setStyleSheet("font-size: 24px;");
+
+    QLabel *txt = new QLabel("平均箱温");
+    txt->setStyleSheet("color: #888;");
+
+    // 初始化成员变量 lblAvgTemp
+    lblAvgTemp = new QLabel("--.-°C");
+    lblAvgTemp->setStyleSheet("font-size: 24px; font-weight: bold; color: #40a9ff;");
+
+    vb->addWidget(icon);
+    vb->addWidget(lblAvgTemp); // 加入布局
+    vb->addWidget(txt);
+    statLayout->addWidget(cardTemp);
+    // ---------------------------------------------------------
+
+    // 其他卡片使用辅助函数创建 (如果 helper 不存在，这里用简化版)
     statLayout->addWidget(createTopStatCard("平均过热度", "5.0 K", "∿"));
     statLayout->addWidget(createTopStatCard("运行能耗", "482 kW", "⚡"));
     statLayout->addWidget(createTopStatCard("网关负载", "78%", "📶"));
+
     layout->addLayout(statLayout);
 
+    // --- 核心：滚动网格区域 ---
     QScrollArea *scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setObjectName("ContentScroll");
+    // 消除边框，看起来更现代
+    scroll->setFrameShape(QFrame::NoFrame);
+
     QWidget *gridWidget = new QWidget;
     gridWidget->setAttribute(Qt::WA_StyledBackground);
     gridWidget->setObjectName("GridWidget");
-    gridContainer = new QGridLayout(gridWidget);
-    gridContainer->setSpacing(6);
-    gridContainer->setContentsMargins(0,0,10,0);
 
-    int cols = 4;
-    for(int i=0; i<m_data.size(); ++i) {
-        ContainerCard *card = new ContainerCard(m_data[i].id);
-        m_cards.append(card);
-        connect(card, &ContainerCard::clicked, this, &MainWindow::onCardClicked);
-        gridContainer->addWidget(card, i/cols, i%cols);
-    }
+    // 【关键】初始化成员变量 gridContainer
+    gridContainer = new QGridLayout(gridWidget);
+    gridContainer->setSpacing(15);
+    gridContainer->setContentsMargins(20, 20, 20, 20);
+    // 设置列比例，防止卡片变形
+    for(int i=0; i<4; i++) gridContainer->setColumnStretch(i, 1);
+
+    // 注意：这里不要添加任何卡片，留给 updateSimulation 动态添加
+
     scroll->setWidget(gridWidget);
     layout->addWidget(scroll);
 
     return page;
 }
 
+// =========================================================
+// 3. 【新增】告警日志页面 (createLogPage) - 解决崩溃的关键
+// =========================================================
+QWidget* MainWindow::createLogPage()
+{
+    QWidget *page = new QWidget;
+    QVBoxLayout *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(30, 30, 30, 30);
+
+    QLabel *title = new QLabel("系统操作与告警日志");
+    title->setObjectName("PageTitle");
+    layout->addWidget(title);
+
+    // 【关键修复】初始化成员变量 tableEvents
+    tableEvents = new QTableWidget();
+
+    // 设置表头
+    QStringList headers;
+    headers << "时间" << "事件内容" << "数值/结果";
+    tableEvents->setColumnCount(3);
+    tableEvents->setHorizontalHeaderLabels(headers);
+
+    // 表格样式优化
+    tableEvents->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch); // 自动填满宽度
+    tableEvents->verticalHeader()->setVisible(false); // 隐藏行号
+    tableEvents->setAlternatingRowColors(true); // 隔行变色
+    tableEvents->setEditTriggers(QAbstractItemView::NoEditTriggers); // 禁止编辑
+    tableEvents->setSelectionBehavior(QAbstractItemView::SelectRows); // 整行选中
+
+    // 样式表 (可选，配合您的 dark theme)
+    tableEvents->setStyleSheet(
+        "QTableWidget { border: none; background-color: #1f2a3a; gridline-color: #333; }"
+        "QHeaderView::section { background-color: #263345; color: white; padding: 8px; border: none; }"
+    );
+
+    layout->addWidget(tableEvents);
+
+    return page;
+}
+
+// =========================================================
+// 4. 辅助函数：创建顶部统计卡片 (createTopStatCard)
+// =========================================================
+QWidget* MainWindow::createTopStatCard(QString title, QString value, QString iconText)
+{
+{
+    QFrame *card = new QFrame;
+    card->setObjectName("StatCard");
+    QVBoxLayout *layout = new QVBoxLayout(card);
+
+    QLabel *icon = new QLabel(iconText);
+    icon->setStyleSheet("font-size: 24px;");
+
+    QLabel *val = new QLabel(value);
+    val->setStyleSheet("font-size: 24px; font-weight: bold; color: white;");
+
+    QLabel *lblTitle = new QLabel(title);
+    lblTitle->setStyleSheet("color: #888;");
+
+    layout->addWidget(icon);
+    layout->addWidget(val);
+    layout->addWidget(lblTitle);
+
+    return card;
+}
+
 // ========================================================
 // --- 页面 2: 历史数据分析 (已对接 66 个节点) ---
 // ========================================================
+// ========================================================
+// --- 页面 2: 历史数据分析 (已对接数据库) ---
+// ========================================================
+// ========================================================
+// --- 页面 2: 历史数据分析 (已修复文件锁问题) ---
+// ========================================================
+// 替换 mainwindow.cpp 中的 createHistoryPage 函数
 QWidget* MainWindow::createHistoryPage()
 {
     QWidget *page = new QWidget;
@@ -197,20 +293,19 @@ QWidget* MainWindow::createHistoryPage()
     title->setObjectName("PageTitle");
 
     QComboBox *comboId = new QComboBox;
-    // 【关键修改】不再是写死的 ID，而是从数据源动态加载所有 66 个节点
-    for(const NodeData &node : m_data) {
+
+    // 【修复报错】遍历 Map 中的数据填充下拉框
+    // 注意：刚启动时可能是空的，当 updateSimulation 发现节点后，这里可能需要刷新
+    // 简单起见，我们先加载已有的（如果有），或者后面做一个刷新按钮
+    for(auto node : m_nodeData) {
         comboId->addItem(node.id);
     }
     comboId->setFixedSize(140, 32);
-
-    // 模拟：当切换ID时，刷新一下图表（这里只是演示，实际应读取对应历史库）
-    connect(comboId, &QComboBox::currentTextChanged, [this](const QString &text){
-        // 这里可以添加逻辑：根据 text (ID) 去数据库查历史数据并 series->replace()
-        qDebug() << "Switching history view to:" << text;
-    });
+    // 为了让下拉框能自动更新，我们在 updateSimulation 里其实可以加个逻辑
+    // 但为了不报错，先这样写。如果想要下拉框自动变多，需要额外的信号槽，暂不展开。
 
     QComboBox *comboTime = new QComboBox;
-    comboTime->addItems({"本次航程", "最近24小时", "最近7天"});
+    comboTime->addItems({"最近50条", "最近24小时", "全部记录"});
     comboTime->setFixedSize(120, 32);
 
     QPushButton *btnExport = new QPushButton("📥 导出报表");
@@ -227,48 +322,37 @@ QWidget* MainWindow::createHistoryPage()
     topBar->addWidget(btnExport);
     mainLayout->addLayout(topBar);
 
-    // --- 2. 主体内容 (左图右表) ---
+    // --- 2. 主体内容 (图表部分，保持您之前修复好的逻辑不变) ---
     QHBoxLayout *contentLayout = new QHBoxLayout;
     contentLayout->setSpacing(20);
 
-    // === 左侧：温控性能综合曲线 (双Y轴大图) ===
+    // === 左侧图表 ===
     QChart *chartMain = new QChart();
     chartMain->setBackgroundVisible(false);
-    chartMain->setTitle("温控性能综合曲线 (温度 vs 阀门开度)");
+    chartMain->setTitle("温控性能综合曲线 (温度 vs 阀门模拟)");
     chartMain->legend()->setAlignment(Qt::AlignTop);
 
-    // 曲线1：温度 (实线，左轴)
     QSplineSeries *seriesTempH = new QSplineSeries();
     seriesTempH->setName("温度 (°C)");
     QPen penTemp(QColor("#40a9ff")); penTemp.setWidth(3);
     seriesTempH->setPen(penTemp);
 
-    // 曲线2：阀门 (虚线，右轴)
     QSplineSeries *seriesValveH = new QSplineSeries();
     seriesValveH->setName("阀门开度 (%)");
-    QPen penValve(QColor("#9254de")); // 紫色
+    QPen penValve(QColor("#9254de"));
     penValve.setWidth(3); penValve.setStyle(Qt::DotLine);
     seriesValveH->setPen(penValve);
-
-    // 模拟24小时数据
-    for(int i=0; i<=24; i++) {
-        double t = -18.0 + sin(i/3.0) * 2.0 + (QRandomGenerator::global()->bounded(10)/10.0);
-        double v = 40 + cos(i/3.0) * 20 + (QRandomGenerator::global()->bounded(10));
-        seriesTempH->append(i, t);
-        seriesValveH->append(i, v);
-    }
 
     chartMain->addSeries(seriesTempH);
     chartMain->addSeries(seriesValveH);
 
-    // 坐标轴设置
     QValueAxis *axisX = new QValueAxis;
-    axisX->setRange(0, 24);
-    axisX->setLabelFormat("%d:00");
-    axisX->setTickCount(13);
+    axisX->setTitleText("Time Points");
+    axisX->setLabelFormat("%d");
+    axisX->setTickCount(10);
 
     QValueAxis *axisYLeft = new QValueAxis;
-    axisYLeft->setRange(-22, -14);
+    axisYLeft->setRange(-25, -10);
     axisYLeft->setTitleText("温度 (°C)");
     axisYLeft->setLinePenColor(QColor("#40a9ff"));
 
@@ -286,84 +370,79 @@ QWidget* MainWindow::createHistoryPage()
     seriesValveH->attachAxis(axisX);
     seriesValveH->attachAxis(axisYRight);
 
+    // --- 下拉框连接 (保持您之前修复好的文件锁逻辑) ---
+    connect(comboId, &QComboBox::currentTextChanged, [this, seriesTempH, seriesValveH, axisX](const QString &text){
+        int nodeId = text.right(3).toInt();
+        seriesTempH->clear();
+        seriesValveH->clear();
+
+        QString sourcePath = "C:/Users/User/Desktop/sync_db/sensor_data.db";
+        QString tempHistoryPath = QDir::tempPath() + "/history_view_temp.db";
+
+        if (QFile::exists(sourcePath)) {
+            if (QFile::exists(tempHistoryPath)) QFile::remove(tempHistoryPath);
+            QFile::copy(sourcePath, tempHistoryPath);
+        } else return;
+
+        {
+            QSqlDatabase dbHistory = QSqlDatabase::addDatabase("QSQLITE", "qt_history_temp");
+            dbHistory.setDatabaseName(tempHistoryPath);
+            if (dbHistory.open()) {
+                QSqlQuery query(dbHistory);
+                query.prepare("SELECT temperature FROM sensor_data WHERE node_id = :id ORDER BY id DESC LIMIT 50");
+                query.bindValue(":id", nodeId);
+                QVector<double> vals;
+                if(query.exec()) {
+                    while(query.next()) vals.append(query.value(0).toDouble());
+                }
+                for(int i=0; i<vals.size(); i++) {
+                    double t = vals[vals.size()-1-i];
+                    seriesTempH->append(i, t);
+                    seriesValveH->append(i, 45+(t+18)*8);
+                }
+                if(vals.size()>0) axisX->setRange(0, vals.size()-1);
+            }
+            dbHistory.close();
+        }
+        QSqlDatabase::removeDatabase("qt_history_temp");
+    });
+
     chartHistoryMain = new QChartView(chartMain);
     chartHistoryMain->setRenderHint(QPainter::Antialiasing);
-    chartHistoryMain->setObjectName("ChartBox"); // 加上边框背景
+    chartHistoryMain->setObjectName("ChartBox");
+    contentLayout->addWidget(chartHistoryMain, 2);
 
-    contentLayout->addWidget(chartHistoryMain, 2); // 左侧占 2/3 宽度
-
-    // === 右侧：垂直布局 (上饼图，下表格) ===
+    // === 右侧饼图和表格 (保持不变) ===
     QVBoxLayout *rightPanel = new QVBoxLayout;
     rightPanel->setSpacing(20);
 
-    // 1. 右上：过热度分布 (环形图)
     QChart *chartP = new QChart();
     chartP->setBackgroundVisible(false);
-    chartP->setTitle("过热度分布 (PID稳定性)");
-    chartP->legend()->setAlignment(Qt::AlignRight);
-
+    chartP->setTitle("过热度分布");
     QPieSeries *pieSeries = new QPieSeries();
-    pieSeries->setHoleSize(0.45); // 变成环形
-    QPieSlice *s1 = pieSeries->append("过冷 (<4K)", 15);
-    QPieSlice *s2 = pieSeries->append("最佳 (4-8K)", 65);
-    QPieSlice *s3 = pieSeries->append("过热 (>8K)", 20);
-
-    s1->setColor(QColor("#40a9ff")); // 蓝
-    s2->setColor(QColor("#52c41a")); // 绿
-    s3->setColor(QColor("#ff4d4f")); // 红
-    s2->setExploded(true); // 突出显示最佳区域
-
+    pieSeries->setHoleSize(0.45);
+    pieSeries->append("过冷", 15)->setColor(QColor("#40a9ff"));
+    pieSeries->append("最佳", 65)->setColor(QColor("#52c41a"));
+    pieSeries->append("过热", 20)->setColor(QColor("#ff4d4f"));
     chartP->addSeries(pieSeries);
-
     chartPie = new QChartView(chartP);
     chartPie->setRenderHint(QPainter::Antialiasing);
     chartPie->setObjectName("ChartBox");
     rightPanel->addWidget(chartPie, 1);
 
-    // 2. 右下：异常事件记录 (表格)
-    QVBoxLayout *tableWrap = new QVBoxLayout;
-    QLabel *lblTableTitle = new QLabel("异常事件记录");
-    lblTableTitle->setStyleSheet("font-weight: bold; color: #888; margin-bottom: 5px;");
+    // 占位表格
+    QTableWidget *table = new QTableWidget(5,3);
+    table->setHorizontalHeaderLabels({"时间", "事件", "值"});
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    // ... (表格内容填充略，保持原样即可) ...
 
-    tableEvents = new QTableWidget(5, 3); // 5行3列
-    tableEvents->setObjectName("EventTable");
-    tableEvents->setHorizontalHeaderLabels({"时间", "事件", "值"});
-    tableEvents->verticalHeader()->setVisible(false);
-    tableEvents->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-    tableEvents->setSelectionBehavior(QAbstractItemView::SelectRows);
-    tableEvents->setEditTriggers(QAbstractItemView::NoEditTriggers); // 不可编辑
-    tableEvents->setFocusPolicy(Qt::NoFocus); // 去虚线框
-
-    // 填入模拟数据
-    QStringList times = {"08:30:12", "04:15:00", "02:00:00", "Yesterday", "Yesterday"};
-    QStringList events = {"除霜启动", "温度偏差", "网关握手", "PID饱和", "压缩机启动"};
-    QStringList values = {"Cycle Start", "-20.5°C", "OK", "100%", "ON"};
-
-    for(int i=0; i<5; i++) {
-        tableEvents->setItem(i, 0, new QTableWidgetItem(times[i]));
-        tableEvents->setItem(i, 1, new QTableWidgetItem(events[i]));
-        tableEvents->setItem(i, 2, new QTableWidgetItem(values[i]));
-        // 居中
-        tableEvents->item(i, 0)->setTextAlignment(Qt::AlignCenter);
-        tableEvents->item(i, 1)->setTextAlignment(Qt::AlignCenter);
-        tableEvents->item(i, 2)->setTextAlignment(Qt::AlignCenter);
-    }
-
-    // 给表格加个容器背景
-    QFrame *tableFrame = new QFrame;
-    tableFrame->setObjectName("ChartBox");
-    QVBoxLayout *tfLayout = new QVBoxLayout(tableFrame);
-    tfLayout->addWidget(lblTableTitle);
-    tfLayout->addWidget(tableEvents);
-
-    rightPanel->addWidget(tableFrame, 1);
-
-    contentLayout->addLayout(rightPanel, 1); // 右侧占 1/3 宽度
+    rightPanel->addWidget(table, 1);
+    contentLayout->addLayout(rightPanel, 1);
     mainLayout->addLayout(contentLayout);
 
     return page;
 }
-
 // --- 页面 3: LoRa网关拓扑 ---
 QWidget* MainWindow::createTopologyPage()
 {
@@ -422,38 +501,23 @@ QWidget* MainWindow::createTopStatCard(QString title, QString value, QString ico
 
 void MainWindow::updateSimulation()
 {
-    // =========================================================
-    // 1. 定义路径 (已更新为您指定的桌面路径)
-    // =========================================================
-    // 注意：Qt 中路径分隔符建议使用斜杠 "/"，即使在 Windows 上
+    // 1. 定义路径
+    // 请确保 sourceDbPath 指向您的 sync_db 目录下的 sensor_data.db
     QString sourceDbPath = "C:/Users/User/Desktop/sync_db/sensor_data.db";
     QString tempDbPath = QDir::tempPath() + "/view_copy.db";
 
-    // =========================================================
-    // 2. 安全拷贝逻辑 (防止和 pscp 抢文件锁)
-    // =========================================================
-
-    // 如果源文件还不存在(同步脚本还没跑)，直接跳过
-    if (!QFile::exists(sourceDbPath)) {
-        return;
-    }
-
-    // 删除上一秒留下的旧副本
+    // 2. 安全拷贝
+    if (!QFile::exists(sourceDbPath)) return;
+    // 如果存在旧副本，尝试删除
     if (QFile::exists(tempDbPath)) {
-        QFile::remove(tempDbPath);
+        if (!QFile::remove(tempDbPath)) return; // 如果删不掉(极少情况)，本次跳过
     }
+    // 拷贝新副本
+    if (!QFile::copy(sourceDbPath, tempDbPath)) return;
 
-    // 尝试拷贝：如果 pscp 正在写入，这里可能失败，直接 return 等下一秒即可，不会崩
-    if (!QFile::copy(sourceDbPath, tempDbPath)) {
-        return;
-    }
-
-    // =========================================================
     // 3. 读取数据库
-    // =========================================================
     {
         QSqlDatabase db;
-        // 使用临时连接名，避免冲突
         if (QSqlDatabase::contains("qt_temp_connection")) {
             db = QSqlDatabase::database("qt_temp_connection");
         } else {
@@ -464,51 +528,117 @@ void MainWindow::updateSimulation()
         if (db.open()) {
             QSqlQuery query(db);
 
-            // 查询逻辑：取出每个设备 ID 最新的那一条记录
-            QString sql = "SELECT device_id, temperature, lost_count FROM sensor_log "
-                          "WHERE id IN (SELECT MAX(id) FROM sensor_log GROUP BY device_id)";
+            // 查询最新状态表
+            QString sql = "SELECT node_id, last_temp, last_rssi FROM node_status";
 
             if (query.exec(sql)) {
                 while (query.next()) {
-                    int devId = query.value("device_id").toInt();
-                    double temp = query.value("temperature").toDouble();
-                    // int lost = query.value("lost_count").toInt();
+                    int nodeId = query.value("node_id").toInt();
+                    double temp = query.value("last_temp").toDouble();
+                    int rssi = query.value("last_rssi").toInt();
 
-                    // 映射逻辑：数据库 ID (1~66) -> 数组下标 (0~65)
-                    int index = devId - 1;
+                    // --- 动态管理逻辑 ---
 
-                    // 安全检查
-                    if (index >= 0 && index < m_data.size()) {
-                        m_data[index].temp = temp;
-                        m_data[index].rssi = -80; // 暂时写死，后续可从C端传
-                        // 简单模拟压力
-                        m_data[index].pressure = 0.3 + (temp + 20) * 0.05;
+                    // A. 如果是新节点 (Map里还没有)，则创建新卡片
+                    if (!m_nodeCards.contains(nodeId)) {
 
-                        // 刷新 UI 卡片
-                        m_cards[index]->updateData(
-                            m_data[index].temp,
-                            m_data[index].superheat,
-                            m_data[index].rssi,
+                        // 1. 创建数据对象
+                        NodeData d;
+                        d.id = QString("CNTR-2023%1").arg(nodeId, 3, 10, QChar('0'));
+                        d.temp = temp;
+                        d.rssi = rssi;
+                        // 模拟其他值
+                        d.pressure = 0.3 + (temp + 20) * 0.05;
+                        d.valve = 45;
+                        d.superheat = 5.0;
+                        d.pidRunning = true;
+
+                        m_nodeData.insert(nodeId, d);
+
+                        // 2. 创建 UI 卡片
+                        ContainerCard *card = new ContainerCard(d.id);
+                        // 连接点击信号
+                        connect(card, &ContainerCard::clicked, this, &MainWindow::onCardClicked);
+
+                        // 3. 添加到网格布局
+                        // 自动计算行列位置 (每行4个)
+                        int count = m_nodeCards.size();
+                        int row = count / 4;
+                        int col = count % 4;
+                        if(gridContainer) {
+                            gridContainer->addWidget(card, row, col);
+                        }
+
+                        m_nodeCards.insert(nodeId, card);
+
+                        // 如果是第一个节点，强制刷新一下样式以免错位
+                        if(m_nodeCards.size() == 1) updateStyle();
+                    }
+
+                    // B. 更新数据 (无论是新卡片还是老卡片)
+                    if (m_nodeCards.contains(nodeId)) {
+                        // 更新缓存数据
+                        m_nodeData[nodeId].temp = temp;
+                        m_nodeData[nodeId].rssi = rssi;
+                        m_nodeData[nodeId].pressure = 0.3 + (temp + 20) * 0.05; // 动态模拟压力
+
+                        // =========================================================
+                        // === 【新增】智能告警逻辑 (Intelligent Alarm) ===
+                        // =========================================================
+
+                        // 1. 判断是否高温 (阈值 -15.0 度)
+                        bool isHighTemp = (temp > -15.0);
+
+                        // 2. 获取上一次的状态 (如果没有记录默认为 false/正常)
+                        bool wasHighTemp = m_alarmState.value(nodeId, false);
+
+                        // 3. 状态跳变检测 (从正常 -> 异常) 才记录日志，防止刷屏
+                        if (isHighTemp && !wasHighTemp) {
+                            // 触发报警日志 (Level 2 = 红色报警)
+                            addSystemLog(m_nodeData[nodeId].id, "高温警报", QString::number(temp, 'f', 1) + "°C", 2);
+                        }
+                        // 4. 状态恢复检测 (从异常 -> 正常)
+                        else if (!isHighTemp && wasHighTemp) {
+                            // 记录恢复日志 (Level 0 = 绿色/普通)
+                            addSystemLog(m_nodeData[nodeId].id, "温度恢复", "OK", 0);
+                        }
+
+                        // 5. 更新状态缓存
+                        m_alarmState.insert(nodeId, isHighTemp);
+
+                        // =========================================================
+
+                        // 刷新 UI 卡片显示
+                        m_nodeCards[nodeId]->updateData(
+                            temp,
+                            5.0, // 过热度暂无真实数据
+                            rssi,
                             true, // 在线
-                            true  // PID运行
+                            true
                         );
+
+                        // 广播给详情页 (如果详情页正好打开了这个 ID)
+                        emit broadcastData(m_nodeData[nodeId].id, temp, m_nodeData[nodeId].pressure,
+                                           5.0, 45, rssi);
                     }
                 }
             }
-            db.close(); // 查完立刻关闭
+            db.close();
         }
     }
-    // 移除连接，释放对 view_copy.db 的占用
     QSqlDatabase::removeDatabase("qt_temp_connection");
 
-    // =========================================================
     // 4. 更新顶部平均温度
-    // =========================================================
     double totalTemp = 0;
     int validCount = 0;
-    for(const auto &node : m_data) {
-        totalTemp += node.temp;
-        validCount++;
+    // 使用迭代器遍历 QMap
+    QMapIterator<int, NodeData> i(m_nodeData);
+    while (i.hasNext()) {
+        i.next();
+        if(i.value().rssi > -200) { // 简单过滤有效数据
+            totalTemp += i.value().temp;
+            validCount++;
+        }
     }
 
     if(lblAvgTemp && validCount > 0) {
@@ -517,11 +647,16 @@ void MainWindow::updateSimulation()
 }
 
 
-
 void MainWindow::onNavButtonClicked(int id) { mainStack->setCurrentIndex(id); }
 void MainWindow::onCardClicked(QString id) {
     ContainerDetailDialog dlg(id, this);
+
+    // 连接 1: 广播数据 (已存在)
     connect(this, &MainWindow::broadcastData, &dlg, &ContainerDetailDialog::updateRealtimeData);
+
+    // 【新增】连接 2: 详情页的操作日志 -> 主界面记录
+    connect(&dlg, &ContainerDetailDialog::logOperation, this, &MainWindow::onControlLog);
+
     dlg.exec();
 }
 void MainWindow::toggleTheme() { isDarkMode = !isDarkMode; updateStyle(); btnTheme->setText(isDarkMode ? "🌙 夜间模式" : "☀️ 日间模式"); }
@@ -602,3 +737,59 @@ void MainWindow::updateStyle()
     if(chartHistoryMain) { chartHistoryMain->chart()->setTheme(theme); chartHistoryMain->chart()->setTitleBrush(titleBrush); }
     if(chartPie) { chartPie->chart()->setTheme(theme); chartPie->chart()->setTitleBrush(titleBrush); }
 }
+
+// 接收详情页的操作日志槽函数
+void MainWindow::onControlLog(QString nodeId, QString action, QString result)
+{
+    // 比如：nodeId="CNTR-2023009", action="强制除霜", result="指令已送达"
+    addSystemLog(nodeId, action, result, 0); // 0 代表普通操作日志
+}
+
+// 核心日志函数
+void MainWindow::addSystemLog(QString nodeId, QString event, QString value, int level)
+{
+    // 【关键】严格检查指针是否有效
+        if (tableEvents == nullptr) {
+            qDebug() << "Error: tableEvents is NULL! Log skipped:" << event;
+            return;
+        }
+
+    // 1. 获取当前时间
+    QString timeStr = QDateTime::currentDateTime().toString("HH:mm:ss");
+
+    // 2. 插入新行到最前面 (第0行)
+    tableEvents->insertRow(0);
+
+    // 3. 创建单元格
+    QTableWidgetItem *itemTime = new QTableWidgetItem(timeStr);
+    QTableWidgetItem *itemEvent = new QTableWidgetItem(event + " [" + nodeId.right(3) + "]"); // 显示如: 除霜 [009]
+    QTableWidgetItem *itemValue = new QTableWidgetItem(value);
+
+    // 4. 居中对齐
+    itemTime->setTextAlignment(Qt::AlignCenter);
+    itemEvent->setTextAlignment(Qt::AlignCenter);
+    itemValue->setTextAlignment(Qt::AlignCenter);
+
+    // 5. 设置颜色 (根据 level)
+    QColor textColor;
+    if (level == 0) textColor = isDarkMode ? QColor("#c9d1d9") : QColor("#333"); // 普通
+    else if (level == 1) textColor = QColor("#faad14"); // 警告(橙)
+    else if (level == 2) textColor = QColor("#ff4d4f"); // 报警(红)
+
+    itemTime->setForeground(textColor);
+    itemEvent->setForeground(textColor);
+    itemValue->setForeground(textColor);
+
+    // 6. 填入表格
+    tableEvents->setItem(0, 0, itemTime);
+    tableEvents->setItem(0, 1, itemEvent);
+    tableEvents->setItem(0, 2, itemValue);
+
+    // 7. 保持表格行数不超过 50 行，避免内存无限增加
+    if (tableEvents->rowCount() > 50) {
+        tableEvents->removeRow(50);
+    }
+}
+
+
+
