@@ -280,169 +280,219 @@ QWidget* MainWindow::createTopStatCard(QString title, QString value, QString ico
 // --- 页面 2: 历史数据分析 (已修复文件锁问题) ---
 // ========================================================
 // 替换 mainwindow.cpp 中的 createHistoryPage 函数
+    // 替换 mainwindow.cpp 中的 createHistoryPage 函数
+
 QWidget* MainWindow::createHistoryPage()
 {
-    QWidget *page = new QWidget;
-    QVBoxLayout *mainLayout = new QVBoxLayout(page);
-    mainLayout->setContentsMargins(30, 30, 30, 30);
-    mainLayout->setSpacing(20);
+        QWidget *page = new QWidget;
+        QVBoxLayout *mainLayout = new QVBoxLayout(page);
+        mainLayout->setContentsMargins(30, 30, 30, 30);
+        mainLayout->setSpacing(20);
 
-    // --- 1. 顶部控制栏 ---
-    QHBoxLayout *topBar = new QHBoxLayout;
-    QLabel *title = new QLabel("历史趋势分析");
-    title->setObjectName("PageTitle");
+        // --- 1. 顶部控制栏 ---
+        QHBoxLayout *topBar = new QHBoxLayout;
+        QLabel *title = new QLabel("历史趋势分析");
+        title->setObjectName("PageTitle");
 
-    QComboBox *comboId = new QComboBox;
+        // 节点选择下拉框
+        QComboBox *comboId = new QComboBox;
+        comboId->setFixedSize(140, 32);
 
-    // 【修复报错】遍历 Map 中的数据填充下拉框
-    // 注意：刚启动时可能是空的，当 updateSimulation 发现节点后，这里可能需要刷新
-    // 简单起见，我们先加载已有的（如果有），或者后面做一个刷新按钮
-    for(auto node : m_nodeData) {
-        comboId->addItem(node.id);
-    }
-    comboId->setFixedSize(140, 32);
-    // 为了让下拉框能自动更新，我们在 updateSimulation 里其实可以加个逻辑
-    // 但为了不报错，先这样写。如果想要下拉框自动变多，需要额外的信号槽，暂不展开。
-
-    QComboBox *comboTime = new QComboBox;
-    comboTime->addItems({"最近50条", "最近24小时", "全部记录"});
-    comboTime->setFixedSize(120, 32);
-
-    QPushButton *btnExport = new QPushButton("📥 导出报表");
-    btnExport->setObjectName("BtnExport");
-    btnExport->setFixedSize(100, 32);
-    btnExport->setCursor(Qt::PointingHandCursor);
-
-    topBar->addWidget(title);
-    topBar->addStretch();
-    topBar->addWidget(comboId);
-    topBar->addSpacing(10);
-    topBar->addWidget(comboTime);
-    topBar->addSpacing(10);
-    topBar->addWidget(btnExport);
-    mainLayout->addLayout(topBar);
-
-    // --- 2. 主体内容 (图表部分，保持您之前修复好的逻辑不变) ---
-    QHBoxLayout *contentLayout = new QHBoxLayout;
-    contentLayout->setSpacing(20);
-
-    // === 左侧图表 ===
-    QChart *chartMain = new QChart();
-    chartMain->setBackgroundVisible(false);
-    chartMain->setTitle("温控性能综合曲线 (温度 vs 阀门模拟)");
-    chartMain->legend()->setAlignment(Qt::AlignTop);
-
-    QSplineSeries *seriesTempH = new QSplineSeries();
-    seriesTempH->setName("温度 (°C)");
-    QPen penTemp(QColor("#40a9ff")); penTemp.setWidth(3);
-    seriesTempH->setPen(penTemp);
-
-    QSplineSeries *seriesValveH = new QSplineSeries();
-    seriesValveH->setName("阀门开度 (%)");
-    QPen penValve(QColor("#9254de"));
-    penValve.setWidth(3); penValve.setStyle(Qt::DotLine);
-    seriesValveH->setPen(penValve);
-
-    chartMain->addSeries(seriesTempH);
-    chartMain->addSeries(seriesValveH);
-
-    QValueAxis *axisX = new QValueAxis;
-    axisX->setTitleText("Time Points");
-    axisX->setLabelFormat("%d");
-    axisX->setTickCount(10);
-
-    QValueAxis *axisYLeft = new QValueAxis;
-    axisYLeft->setRange(-25, -10);
-    axisYLeft->setTitleText("温度 (°C)");
-    axisYLeft->setLinePenColor(QColor("#40a9ff"));
-
-    QValueAxis *axisYRight = new QValueAxis;
-    axisYRight->setRange(0, 100);
-    axisYRight->setTitleText("阀门 (%)");
-    axisYRight->setLinePenColor(QColor("#9254de"));
-
-    chartMain->addAxis(axisX, Qt::AlignBottom);
-    chartMain->addAxis(axisYLeft, Qt::AlignLeft);
-    chartMain->addAxis(axisYRight, Qt::AlignRight);
-
-    seriesTempH->attachAxis(axisX);
-    seriesTempH->attachAxis(axisYLeft);
-    seriesValveH->attachAxis(axisX);
-    seriesValveH->attachAxis(axisYRight);
-
-    // --- 下拉框连接 (保持您之前修复好的文件锁逻辑) ---
-    connect(comboId, &QComboBox::currentTextChanged, [this, seriesTempH, seriesValveH, axisX](const QString &text){
-        int nodeId = text.right(3).toInt();
-        seriesTempH->clear();
-        seriesValveH->clear();
-
-        QString sourcePath = "C:/Users/User/Desktop/sync_db/sensor_data.db";
-        QString tempHistoryPath = QDir::tempPath() + "/history_view_temp.db";
-
-        if (QFile::exists(sourcePath)) {
-            if (QFile::exists(tempHistoryPath)) QFile::remove(tempHistoryPath);
-            QFile::copy(sourcePath, tempHistoryPath);
-        } else return;
-
-        {
-            QSqlDatabase dbHistory = QSqlDatabase::addDatabase("QSQLITE", "qt_history_temp");
-            dbHistory.setDatabaseName(tempHistoryPath);
-            if (dbHistory.open()) {
-                QSqlQuery query(dbHistory);
-                query.prepare("SELECT temperature FROM sensor_data WHERE node_id = :id ORDER BY id DESC LIMIT 50");
-                query.bindValue(":id", nodeId);
-                QVector<double> vals;
-                if(query.exec()) {
-                    while(query.next()) vals.append(query.value(0).toDouble());
-                }
-                for(int i=0; i<vals.size(); i++) {
-                    double t = vals[vals.size()-1-i];
-                    seriesTempH->append(i, t);
-                    seriesValveH->append(i, 45+(t+18)*8);
-                }
-                if(vals.size()>0) axisX->setRange(0, vals.size()-1);
+        // 填充数据 (启动时 m_nodeData 可能为空，加个提示)
+        if (m_nodeData.isEmpty()) {
+            comboId->addItem("等待数据...");
+        } else {
+            for(auto node : m_nodeData) {
+                comboId->addItem(node.id);
             }
-            dbHistory.close();
         }
-        QSqlDatabase::removeDatabase("qt_history_temp");
-    });
 
-    chartHistoryMain = new QChartView(chartMain);
-    chartHistoryMain->setRenderHint(QPainter::Antialiasing);
-    chartHistoryMain->setObjectName("ChartBox");
-    contentLayout->addWidget(chartHistoryMain, 2);
+        // 时间范围下拉框
+        QComboBox *comboTime = new QComboBox;
+        comboTime->addItems({"最近50条", "最近24小时", "全部记录"});
+        comboTime->setFixedSize(120, 32);
 
-    // === 右侧饼图和表格 (保持不变) ===
-    QVBoxLayout *rightPanel = new QVBoxLayout;
-    rightPanel->setSpacing(20);
+        QPushButton *btnExport = new QPushButton("📥 导出报表");
+        btnExport->setObjectName("BtnExport");
+        btnExport->setFixedSize(100, 32);
+        btnExport->setCursor(Qt::PointingHandCursor);
 
-    QChart *chartP = new QChart();
-    chartP->setBackgroundVisible(false);
-    chartP->setTitle("过热度分布");
-    QPieSeries *pieSeries = new QPieSeries();
-    pieSeries->setHoleSize(0.45);
-    pieSeries->append("过冷", 15)->setColor(QColor("#40a9ff"));
-    pieSeries->append("最佳", 65)->setColor(QColor("#52c41a"));
-    pieSeries->append("过热", 20)->setColor(QColor("#ff4d4f"));
-    chartP->addSeries(pieSeries);
-    chartPie = new QChartView(chartP);
-    chartPie->setRenderHint(QPainter::Antialiasing);
-    chartPie->setObjectName("ChartBox");
-    rightPanel->addWidget(chartPie, 1);
+        topBar->addWidget(title);
+        topBar->addStretch();
+        topBar->addWidget(new QLabel("选择节点:"));
+        topBar->addWidget(comboId);
+        topBar->addSpacing(10);
+        topBar->addWidget(new QLabel("时间范围:"));
+        topBar->addWidget(comboTime);
+        topBar->addSpacing(10);
+        topBar->addWidget(btnExport);
+        mainLayout->addLayout(topBar);
 
-    // 占位表格
-    QTableWidget *table = new QTableWidget(5,3);
-    table->setHorizontalHeaderLabels({"时间", "事件", "值"});
-    table->verticalHeader()->setVisible(false);
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-    // ... (表格内容填充略，保持原样即可) ...
+        // --- 2. 主体内容 ---
+        QHBoxLayout *contentLayout = new QHBoxLayout;
+        contentLayout->setSpacing(20);
 
-    rightPanel->addWidget(table, 1);
-    contentLayout->addLayout(rightPanel, 1);
-    mainLayout->addLayout(contentLayout);
+        // === 左侧图表 (折线图) ===
+        QChart *chartMain = new QChart();
+        chartMain->setBackgroundVisible(false);
+        chartMain->setTitle("温控性能综合曲线 (温度 vs 阀门模拟)");
+        chartMain->legend()->setAlignment(Qt::AlignTop);
 
-    return page;
+        // 温度曲线
+        QSplineSeries *seriesTempH = new QSplineSeries();
+        seriesTempH->setName("温度 (°C)");
+        QPen penTemp(QColor("#40a9ff"));
+        penTemp.setWidth(3);
+        seriesTempH->setPen(penTemp);
+
+        // 阀门曲线
+        QSplineSeries *seriesValveH = new QSplineSeries();
+        seriesValveH->setName("阀门开度 (%)");
+        QPen penValve(QColor("#9254de"));
+        penValve.setWidth(3);
+        penValve.setStyle(Qt::DotLine);
+        seriesValveH->setPen(penValve);
+
+        chartMain->addSeries(seriesTempH);
+        chartMain->addSeries(seriesValveH);
+
+        // 坐标轴
+        QValueAxis *axisX = new QValueAxis;
+        axisX->setTitleText("Time Points");
+        axisX->setLabelFormat("%d");
+        axisX->setTickCount(10);
+
+        QValueAxis *axisYLeft = new QValueAxis;
+        axisYLeft->setRange(-25, -10);
+        axisYLeft->setTitleText("温度 (°C)");
+        axisYLeft->setLinePenColor(QColor("#40a9ff"));
+
+        QValueAxis *axisYRight = new QValueAxis;
+        axisYRight->setRange(0, 100);
+        axisYRight->setTitleText("阀门 (%)");
+        axisYRight->setLinePenColor(QColor("#9254de"));
+
+        chartMain->addAxis(axisX, Qt::AlignBottom);
+        chartMain->addAxis(axisYLeft, Qt::AlignLeft);
+        chartMain->addAxis(axisYRight, Qt::AlignRight);
+
+        seriesTempH->attachAxis(axisX);
+        seriesTempH->attachAxis(axisYLeft);
+        seriesValveH->attachAxis(axisX);
+        seriesValveH->attachAxis(axisYRight);
+
+        // === 核心逻辑：下拉框切换时读取历史数据 ===
+        // 使用 lambda 表达式捕获指针，安全读取 DB
+        connect(comboId, &QComboBox::currentTextChanged, [this, seriesTempH, seriesValveH, axisX](const QString &text){
+            // 如果是占位符，直接跳过
+            if(text == "等待数据...") return;
+
+            int nodeId = text.right(3).toInt(); // 解析 ID
+            seriesTempH->clear();
+            seriesValveH->clear();
+
+            // 1. 定义路径 (使用独立的临时文件，避免冲突)
+            QString sourcePath = "C:/Users/User/Desktop/sync_db/sensor_data.db"; // 请确认路径正确
+            QString tempHistoryPath = QDir::tempPath() + "/history_view_temp.db";
+
+            // 2. 拷贝数据库
+            if (QFile::exists(sourcePath)) {
+                if (QFile::exists(tempHistoryPath)) QFile::remove(tempHistoryPath);
+                QFile::copy(sourcePath, tempHistoryPath);
+            } else {
+                return;
+            }
+
+            // 3. 读取数据
+            {
+                QSqlDatabase dbHistory = QSqlDatabase::addDatabase("QSQLITE", "qt_history_temp");
+                dbHistory.setDatabaseName(tempHistoryPath);
+
+                if (dbHistory.open()) {
+                    QSqlQuery query(dbHistory);
+                    // 查询该节点最近 50 条记录
+                    query.prepare("SELECT temperature FROM sensor_data WHERE node_id = :id ORDER BY id DESC LIMIT 50");
+                    query.bindValue(":id", nodeId);
+
+                    QVector<double> vals;
+                    if(query.exec()) {
+                        while(query.next()) vals.append(query.value(0).toDouble());
+                    }
+
+                    // 倒序插入，因为查出来的是 DESC
+                    for(int i=0; i<vals.size(); i++) {
+                        double t = vals[vals.size()-1-i];
+                        seriesTempH->append(i, t);
+                        // 模拟阀门开度 (基于温度的假数据，展示效果用)
+                        double simulatedValve = 45 + (t + 18) * 8;
+                        if(simulatedValve > 100) simulatedValve = 100;
+                        if(simulatedValve < 0) simulatedValve = 0;
+                        seriesValveH->append(i, simulatedValve);
+                    }
+
+                    // 调整 X 轴范围
+                    if(vals.size() > 0) axisX->setRange(0, vals.size()-1);
+                }
+                dbHistory.close();
+            }
+            QSqlDatabase::removeDatabase("qt_history_temp"); // 移除连接
+        });
+
+        // 创建 ChartView
+        chartHistoryMain = new QChartView(chartMain); // 使用成员变量
+        chartHistoryMain->setRenderHint(QPainter::Antialiasing);
+        chartHistoryMain->setObjectName("ChartBox");
+        contentLayout->addWidget(chartHistoryMain, 2);
+
+        // === 右侧饼图和表格 ===
+        QVBoxLayout *rightPanel = new QVBoxLayout;
+        rightPanel->setSpacing(20);
+
+        QChart *chartP = new QChart();
+        chartP->setBackgroundVisible(false);
+        chartP->setTitle("全船过热度分布");
+        chartP->setTitleBrush(Qt::white);
+
+        QPieSeries *pieSeries = new QPieSeries();
+        pieSeries->setHoleSize(0.45);
+        pieSeries->append("过冷区", 15)->setColor(QColor("#40a9ff"));
+        pieSeries->append("最佳区", 65)->setColor(QColor("#52c41a"));
+        pieSeries->append("过热区", 20)->setColor(QColor("#ff4d4f"));
+
+        // 设置标签可见
+        for(auto slice : pieSeries->slices()) slice->setLabelVisible(true);
+
+        chartP->addSeries(pieSeries);
+        chartP->legend()->setAlignment(Qt::AlignBottom);
+        chartP->legend()->setLabelColor(Qt::white);
+
+        chartPie = new QChartView(chartP); // 使用成员变量
+        chartPie->setRenderHint(QPainter::Antialiasing);
+        chartPie->setObjectName("ChartBox");
+        rightPanel->addWidget(chartPie, 1);
+
+        // 简单的统计表格
+        QTableWidget *tableStats = new QTableWidget(5, 2);
+        tableStats->setHorizontalHeaderLabels({"统计项", "数值"});
+        tableStats->verticalHeader()->setVisible(false);
+        tableStats->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        tableStats->setAlternatingRowColors(true);
+
+        // 填入一些假数据占位
+        tableStats->setItem(0,0, new QTableWidgetItem("最高温度")); tableStats->setItem(0,1, new QTableWidgetItem("-12.5°C"));
+        tableStats->setItem(1,0, new QTableWidgetItem("最低温度")); tableStats->setItem(1,1, new QTableWidgetItem("-22.1°C"));
+        tableStats->setItem(2,0, new QTableWidgetItem("平均温差")); tableStats->setItem(2,1, new QTableWidgetItem("1.2 K"));
+
+        // 样式优化
+        tableStats->setStyleSheet("QTableWidget { background-color: #263345; border: none; } QHeaderView::section { background-color: #1f2a3a; color: white; }");
+
+        rightPanel->addWidget(tableStats, 1);
+        contentLayout->addLayout(rightPanel, 1);
+        mainLayout->addLayout(contentLayout);
+
+        return page;
 }
+
 // --- 页面 3: LoRa网关拓扑 ---
 QWidget* MainWindow::createTopologyPage()
 {
@@ -790,6 +840,4 @@ void MainWindow::addSystemLog(QString nodeId, QString event, QString value, int 
         tableEvents->removeRow(50);
     }
 }
-
-
 
