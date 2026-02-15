@@ -380,7 +380,7 @@ void ContainerDetailDialog::sendCommandToDB(int cmdType, double val)
         QString program = "plink.exe";
         QStringList arguments;
         // 保持您现在的正确 IP
-        arguments << "-batch" << "-pw" << "123456" << "root@192.168.200.128";
+        arguments << "-batch" << "-pw" << "123456" << "root@192.168.1.20";
 
         // 告诉 Linux 端的 sqlite3，如果没有锁，耐心等 10秒，别报错！
         QString remoteCmd = QString("sqlite3 -cmd \".timeout %1\" /root/sensor_data.db \"%2\"")
